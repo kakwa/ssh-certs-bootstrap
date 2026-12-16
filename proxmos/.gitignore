@@ -1,0 +1,9 @@
+.generated/
+*.tfstate
+*.tfstate.*
+.terraform/
+.terraform.lock.hcl
+terraform.tfvars
+*.auto.tfvars
+ssh_host_ca
+ssh_host_ca.pub

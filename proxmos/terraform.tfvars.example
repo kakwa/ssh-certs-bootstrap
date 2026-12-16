@@ -1,0 +1,42 @@
+# Proxmox connection
+proxmox_endpoint  = "https://proxmox.example:8006"
+proxmox_api_token = "root@pam!tofu=xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+proxmox_node      = "pve1"
+proxmox_insecure  = false
+
+# Debian cloud image (downloaded by Proxmox)
+image_datastore       = "local"
+debian_image_url      = "https://cloud.debian.org/images/cloud/trixie/latest/debian-13-generic-amd64.qcow2"
+debian_image_filename = "debian-13-generic-amd64.qcow2"
+
+# VM
+vm_name           = "ssh-cert-demo"
+vm_domain         = "example.internal"
+vm_disk_datastore = "local-lvm"
+vm_network_bridge = "vmbr0"
+
+# Cloud-init
+ci_user = "debian"
+ci_ssh_authorized_keys = [
+  "ssh-ed25519 AAAA... you@example",
+]
+ci_ipv4_address = "dhcp"
+# ci_ipv4_gateway = "192.168.1.1" # required for static addressing
+
+# SSH host CA (private key stays local; do NOT commit it)
+ssh_host_ca_private_key_path = "./ssh_host_ca"
+ssh_host_ca_public_key       = "ssh-ed25519 AAAA... proxmox-vm-host-ca"
+
+# Optional: SSH user CA for authenticating users with SSH certificates.
+# ssh_user_ca_public_key = "ssh-ed25519 AAAA... proxmox-user-ca"
+# ci_user_certificate_principals = ["debian"] # defaults to [ci_user]
+
+# Optional certificate tuning
+# host_certificate_principals = ["ssh-cert-demo", "ssh-cert-demo.example.internal", "10.0.0.50"]
+# host_certificate_validity   = "-1h:+52w"
+
+# Optional guest-agent polling tuning
+# guest_agent_ready_max_retries               = 60
+# guest_agent_ready_retry_interval_seconds    = 5
+# guest_agent_file_read_max_retries           = 60
+# guest_agent_file_read_retry_interval_seconds = 5

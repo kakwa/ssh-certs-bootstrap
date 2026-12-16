@@ -1,0 +1,118 @@
+#cloud-config
+hostname: ${hostname}
+fqdn: ${fqdn}
+manage_etc_hosts: true
+
+users:
+  - default
+  - name: ${ci_user}
+    groups: [sudo]
+    shell: /bin/bash
+    sudo: ["ALL=(ALL) NOPASSWD:ALL"]
+    ssh_authorized_keys:
+%{ for key in ssh_authorized_keys ~}
+      - ${key}
+%{ endfor ~}
+
+package_update: true
+packages:
+  - qemu-guest-agent
+  - openssh-server
+
+# Let sshd/cloud-init generate the default host key(s); do not force a key type.
+ssh_deletekeys: false
+
+write_files:
+  - path: /etc/ssh/ssh_ca.pub
+    owner: root:root
+    permissions: "0644"
+    content: |
+      ${ca_public_key}
+
+  - path: ${guest_user_ca_path}
+    owner: root:root
+    permissions: "0644"
+    content: |
+      ${user_ca_public_key}
+
+  - path: /etc/ssh/principals/${ci_user}
+    owner: root:root
+    permissions: "0644"
+    content: |
+%{ for principal in user_certificate_principals ~}
+      ${principal}
+%{ endfor ~}
+
+  - path: /etc/ssh/sshd_config.d/99-host-certificate.conf
+    owner: root:root
+    permissions: "0644"
+    content: |
+      # Host key + certificate installed by the provisioning workflow.
+      HostKey ${guest_host_key_path_no_pub}
+      HostCertificate ${guest_host_cert_path}
+
+      # Trust user certificates signed by the SSH user CA.
+      TrustedUserCAKeys ${guest_user_ca_path}
+      AuthorizedPrincipalsFile /etc/ssh/principals/%u
+
+      # Harden a bit (adjust to your baseline).
+      PasswordAuthentication no
+      KbdInteractiveAuthentication no
+      PubkeyAuthentication yes
+
+  - path: /usr/local/sbin/wait-for-ssh-host-cert.sh
+    owner: root:root
+    permissions: "0755"
+    content: |
+      #!/usr/bin/env bash
+      set -euo pipefail
+
+      CERT_PATH="${guest_host_cert_path}"
+      HOST_KEY_PUB="${guest_host_key_path}"
+      READY_FLAG="/var/lib/ssh-host-cert/ready"
+
+      echo "[ssh-host-cert] waiting for signed host certificate at $${CERT_PATH}..."
+      # Wait until OpenTofu has published the signed certificate via qemu-guest-agent.
+      while [[ ! -s "$${CERT_PATH}" ]]; do
+        sleep 2
+      done
+
+      # Basic validation: ensure the certificate is a valid SSH certificate.
+      if ! ssh-keygen -L -f "$${CERT_PATH}" >/dev/null 2>&1; then
+        echo "[ssh-host-cert] certificate file exists but is not a valid SSH certificate" >&2
+        exit 1
+      fi
+
+      # If the host public key is available, ensure the cert matches it.
+      if [[ -s "$${HOST_KEY_PUB}" ]]; then
+        cert_pub="$$(ssh-keygen -y -f "$${CERT_PATH}" 2>/dev/null || true)"
+        host_pub="$$(cut -d' ' -f1,2 "$${HOST_KEY_PUB}" 2>/dev/null || true)"
+        if [[ -n "$${cert_pub}" && -n "$${host_pub}" && "$${cert_pub}" != "$${host_pub}" ]]; then
+          echo "[ssh-host-cert] certificate does not match host public key $${HOST_KEY_PUB}" >&2
+          exit 1
+        fi
+      fi
+
+      chmod 0644 "$${CERT_PATH}"
+      chown root:root "$${CERT_PATH}"
+
+      # Validate sshd config before enabling the service.
+      sshd -t
+
+      # Mark readiness (useful for debugging / optional signaling).
+      mkdir -p "$(dirname "$${READY_FLAG}")"
+      echo "ready" > "$${READY_FLAG}"
+
+      echo "[ssh-host-cert] certificate installed and sshd config validated; enabling sshd"
+      systemctl enable --now ssh
+      systemctl restart ssh || systemctl restart sshd
+
+# 2) Cloud-Init generates the host keypair (private key remains inside the VM).
+# 7) Cloud-Init completes SSH configuration only after the certificate is installed.
+runcmd:
+  - [bash, -lc, "set -euo pipefail; systemctl enable --now qemu-guest-agent || true"]
+  - [bash, -lc, "set -euo pipefail; mkdir -p /var/lib/ssh-host-cert /etc/ssh/principals; systemctl disable --now ssh || systemctl disable --now sshd || true"]
+  - [bash, -lc, "set -euo pipefail; ssh-keygen -A; test -s '${guest_host_key_path}'"]
+  - [bash, -lc, "set -euo pipefail; chmod 0644 '${guest_host_key_path}'; chmod 0600 '${guest_host_key_path_no_pub}' || true"]
+  # Run the waiter in the background so cloud-init can finish; sshd comes up only after cert is present.
+  - [bash, -lc, "nohup /usr/local/sbin/wait-for-ssh-host-cert.sh >/var/log/ssh-host-cert-wait.log 2>&1 &"]
