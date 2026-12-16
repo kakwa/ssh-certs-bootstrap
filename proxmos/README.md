@@ -8,18 +8,35 @@ In this setup, the Proxmox hypervisor is root of trust, ensuring the VM's authen
 
 ## Flow
 
-TODO add machines involved in each step
+Machines involved: your workstation running OpenTofu, the Proxmox node, and the VM guest (cloud-init + qemu-guest-agent).
 
-1. OpenTofu creates a VM from a Debian cloud image.
-2. Cloud-init generates the VM's SSH host keypair (private key stays on the VM).
-2. Cloud-init publish the public host key via qemu guest-agent API.
-3. OpenTofu reads the host public key through the Proxmox guest-agent API (`/agent/file-read`).
-4. OpenTofu signs it locally with `ssh-keygen` using the host CA private key.
-5. OpenTofu writes the signed host certificate back via `/agent/file-write`.
-2. Cloud-init installs the user CA.
-6. Cloud-init restart `sshd`:
+1. **OpenTofu → Proxmox**: creates the VM from a Debian cloud image and injects cloud-init user-data.
+2. **VM guest (cloud-init)**: generates the SSH host keypair with `ssh-keygen -A` (private key stays on the VM), installs `qemu-guest-agent` and the user CA, and disables `sshd` until the signed host certificate is present.
+3. **OpenTofu → Proxmox**: polls the guest-agent readiness endpoint (`/agent/info`) until the agent is up.
+4. **OpenTofu → Proxmox**: reads the host public key through the guest-agent API (`/agent/file-read`).
+5. **OpenTofu (local)**: signs the public key with `ssh-keygen` using the host CA private key (the CA key never leaves the workstation).
+6. **OpenTofu → Proxmox**: writes the signed host certificate back via `/agent/file-write`.
+7. **VM guest**: the cloud-init waiter script notices the certificate, validates it, enables/restarts `sshd`.
 
-TODO mermaid flow diagram
+```mermaid
+sequenceDiagram
+    participant T as OpenTofu (workstation)
+    participant P as Proxmox node
+    participant V as VM guest (cloud-init + guest agent)
+
+    T->>P: create VM from Debian cloud image
+    P->>V: boot with cloud-init user-data
+    V->>V: ssh-keygen -A (host keypair, private key stays in guest)
+    V->>V: install user CA, disable sshd until cert is present
+    T->>P: poll /agent/info (guest agent ready?)
+    T->>P: GET /agent/file-read (host public key)
+    P->>V: qemu-guest-agent reads the file
+    P-->>T: host public key
+    T->>T: ssh-keygen -s <host CA> (sign locally)
+    T->>P: POST /agent/file-write (signed certificate)
+    P->>V: qemu-guest-agent writes the certificate
+    V->>V: validate cert, enable + restart sshd
+```
 
 ## Files
 
@@ -27,7 +44,10 @@ TODO mermaid flow diagram
 - `variables.tf` – inputs
 - `outputs.tf` – outputs
 - `versions.tf` – provider requirements
+- `terraform.tfvars.example` – example variable values
 - `cloud-init/user-data.tftpl` – installs CAs/principals and defers sshd until the host certificate is present
+
+Signed artifacts are written to `.generated/<vm_name>/` (host public key, certificate, and `ssh-keygen -L` inspection output); the directory is gitignored.
 
 ## Usage
 
@@ -54,13 +74,15 @@ tofu init
 tofu apply
 ```
 
+Alternatively, copy `terraform.tfvars.example` to `terraform.tfvars` and edit it.
+
 ## Client setup
 
-Trust the host CA (principals are controlled by `host_certificate_principals`):
+Trust the host CA (principals are controlled by `host_certificate_principals`; defaults to the VM name and FQDN):
 
-```sshconfig
+```bash
 # ~/.ssh/known_hosts or a generated known_hosts fragment
-@cert-authority *.example.internal ssh-ed25519 AAAAC3... proxmox-vm-host-ca
+echo "@cert-authority *.example.internal $(cat ./ssh_host_ca.pub)" >> ~/.ssh/known_hosts
 ```
 
 Sign a user key with the user CA (outside Terraform), including an allowed principal, then connect normally:
@@ -70,4 +92,4 @@ ssh-keygen -s ./ssh_user_ca -I alice -n debian -V +1d ~/.ssh/id_ed25519.pub
 ssh debian@ssh-cert-demo.example.internal
 ```
 
-The VM only needs the CA public keys. Adjust `ci_user_certificate_principals` if principals should differ from the Linux username. `guest_host_key_path` defaults to `/etc/ssh/ssh_host_ed25519_key.pub`; change it if your image uses a different path.
+The VM only needs the CA public keys. Adjust `ci_user_certificate_principals` if principals should differ from the Linux username, and add the VM's IP address to `host_certificate_principals` if you connect by IP instead of hostname. `guest_host_key_path` defaults to `/etc/ssh/ssh_host_ed25519_key.pub`; change it if your image uses a different path.
