@@ -117,9 +117,9 @@ variable "host_certificate_principals" {
 }
 
 variable "host_certificate_validity" {
-  description = "ssh-keygen validity interval (e.g. -1h:+52w)."
+  description = "ssh-keygen validity interval (e.g. -1h:+52w). Defaults to a 30-minute window to demonstrate short-lived certificates."
   type        = string
-  default     = "-1h:+52w"
+  default     = "-1h:+30m"
 }
 
 variable "ssh_host_ca_private_key_path" {

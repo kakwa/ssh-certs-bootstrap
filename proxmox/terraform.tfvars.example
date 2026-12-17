@@ -32,6 +32,8 @@ ssh_host_ca_public_key       = "ssh-ed25519 AAAA... proxmox-vm-host-ca"
 # ci_user_certificate_principals = ["debian"] # defaults to [ci_user]
 
 # Optional certificate tuning
+# Defaults: principals = VM name, FQDN, and the guest's reported IPv4 address(es);
+# validity = "-1h:+2m" (short-lived, for demonstration).
 # host_certificate_principals = ["ssh-cert-demo", "ssh-cert-demo.example.internal", "10.0.0.50"]
 # host_certificate_validity   = "-1h:+52w"
 

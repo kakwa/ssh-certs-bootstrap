@@ -9,10 +9,12 @@ users:
     groups: [sudo]
     shell: /bin/bash
     sudo: ["ALL=(ALL) NOPASSWD:ALL"]
+%{ if length(ssh_authorized_keys) > 0 }
     ssh_authorized_keys:
 %{ for key in ssh_authorized_keys ~}
       - ${key}
-%{ endfor ~}
+%{ endfor }
+%{ endif }
 
 package_update: true
 packages:
@@ -66,6 +68,9 @@ write_files:
     content: |
       #!/usr/bin/env bash
       set -euo pipefail
+      # The script runs detached via nohup from a cloud-init runcmd; make sure
+      # the standard tool locations are on PATH regardless of the inherited env.
+      export PATH="/usr/sbin:/usr/bin:/sbin:/bin:$${PATH:-}"
 
       CERT_PATH="${guest_host_cert_path}"
       HOST_KEY_PUB="${guest_host_key_path}"
@@ -78,15 +83,29 @@ write_files:
       done
 
       # Basic validation: ensure the certificate is a valid SSH certificate.
-      if ! ssh-keygen -L -f "$${CERT_PATH}" >/dev/null 2>&1; then
+      # Retry a few times: the publisher (qemu-guest-agent file-write) may be
+      # mid-write when the file first appears, so a single read can be partial.
+      valid=0
+      for attempt in $(seq 1 15); do
+        # Do NOT redirect stderr: the script's output is captured in
+        # /var/log/ssh-host-cert-wait.log, so validation errors (and the cert
+        # details on success) stay diagnosable instead of failing silently.
+        if ssh-keygen -L -f "$${CERT_PATH}" 2>&1; then
+          valid=1
+          break
+        fi
+        echo "[ssh-host-cert] certificate not valid yet, retry $${attempt}/15..."
+        sleep 2
+      done
+      if [[ "$${valid}" -ne 1 ]]; then
         echo "[ssh-host-cert] certificate file exists but is not a valid SSH certificate" >&2
         exit 1
       fi
 
       # If the host public key is available, ensure the cert matches it.
       if [[ -s "$${HOST_KEY_PUB}" ]]; then
-        cert_pub="$$(ssh-keygen -y -f "$${CERT_PATH}" 2>/dev/null || true)"
-        host_pub="$$(cut -d' ' -f1,2 "$${HOST_KEY_PUB}" 2>/dev/null || true)"
+        cert_pub="$(ssh-keygen -y -f "$${CERT_PATH}" 2>/dev/null || true)"
+        host_pub="$(cut -d' ' -f1,2 "$${HOST_KEY_PUB}" 2>/dev/null || true)"
         if [[ -n "$${cert_pub}" && -n "$${host_pub}" && "$${cert_pub}" != "$${host_pub}" ]]; then
           echo "[ssh-host-cert] certificate does not match host public key $${HOST_KEY_PUB}" >&2
           exit 1
@@ -95,6 +114,12 @@ write_files:
 
       chmod 0644 "$${CERT_PATH}"
       chown root:root "$${CERT_PATH}"
+
+      # OpenSSH >= 9.8 `sshd -t` requires the privilege separation directory to
+      # exist, and on this image nothing creates /run/sshd before the unit
+      # starts (systemd's RuntimeDirectory=sshd only applies at unit start).
+      # Create it idempotently so the config check below can run.
+      install -d -m 0755 -o root -g root /run/sshd
 
       # Validate sshd config before enabling the service.
       sshd -t

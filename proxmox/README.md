@@ -53,8 +53,8 @@ Signed artifacts are written to `.generated/<vm_name>/` (host public key, certif
 
 Create the CAs:
 ```bash
-ssh-keygen -f ./ssh_host_ca -C "proxmox-vm-host-ca"
-ssh-keygen -f ./ssh_user_ca -C "proxmox-vm-user-ca"
+ssh-keygen -N '' -f ./ssh_host_ca -C "proxmox-vm-host-ca"
+ssh-keygen -N '' -f ./ssh_user_ca -C "proxmox-vm-user-ca"
 ```
 
 Apply (replace env vars with your proxmox hypervisor & token):
@@ -76,20 +76,25 @@ tofu apply
 
 Alternatively, copy `terraform.tfvars.example` to `terraform.tfvars` and edit it.
 
-## Client setup
+## Connecting
 
-Trust the host CA (principals are controlled by `host_certificate_principals`; defaults to the VM name and FQDN):
-
-```bash
-# ~/.ssh/known_hosts or a generated known_hosts fragment
-echo "@cert-authority *.example.internal $(cat ./ssh_host_ca.pub)" >> ~/.ssh/known_hosts
-```
-
-Sign a user key with the user CA (outside Terraform), including an allowed principal, then connect normally:
+Get the VM's IP from the apply outputs:
 
 ```bash
-ssh-keygen -s ./ssh_user_ca -I alice -n debian -V +1d ~/.ssh/id_ed25519.pub
-ssh debian@ssh-cert-demo.example.internal
+tofu output -raw vm_ipv4_address_list
+# e.g. [ "192.168.1.248" ]
 ```
 
-The VM only needs the CA public keys. Adjust `ci_user_certificate_principals` if principals should differ from the Linux username, and add the VM's IP address to `host_certificate_principals` if you connect by IP instead of hostname. `guest_host_key_path` defaults to `/etc/ssh/ssh_host_ed25519_key.pub`; change it if your image uses a different path.
+Sign a user key with the user CA (client-side auth)
+```bash
+ssh-keygen -N '' -f ./tmp_ssh_cert -C "user-tmp-cert"
+ssh-keygen -s ./ssh_user_ca -I alice -n debian -V +15m ./tmp_ssh_cert
+```
+
+Connect to the instance, this should not prompt you for the usual accept key on first conn prompt:
+```bash
+VM_IP=192.168.1.248
+ssh -o UserKnownHostsFile=<(printf '@cert-authority %s %s\n' "$VM_IP" "$(cat ssh_host_ca.pub)") \
+    -i ./tmp_ssh_cert \
+    debian@$VM_IP
+```

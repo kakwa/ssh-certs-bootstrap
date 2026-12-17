@@ -37,3 +37,13 @@ output "guest_host_key_path" {
   description = "Guest path of the SSH host public key that was signed."
   value       = var.guest_host_key_path
 }
+
+output "vm_ipv4_addresses" {
+  description = "IPv4 addresses of the VM, keyed by guest interface name (collected by the cloud-init bootstrap resource via the guest agent)."
+  value       = proxmox_cloudinit_bootstrap.vm.ipv4_addresses
+}
+
+output "vm_ipv4_address_list" {
+  description = "All IPv4 addresses of the VM as a flat list."
+  value       = flatten(values(proxmox_cloudinit_bootstrap.vm.ipv4_addresses))
+}
