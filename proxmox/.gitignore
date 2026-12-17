@@ -13,3 +13,4 @@ env.sh
 tmp_ssh_cert
 tmp_ssh_cert-cert.pub
 tmp_ssh_cert.pub
+known_hosts

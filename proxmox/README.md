@@ -45,7 +45,8 @@ sequenceDiagram
 - `outputs.tf` – outputs
 - `versions.tf` – provider requirements
 - `terraform.tfvars.example` – example variable values
-- `cloud-init/user-data.tftpl` – installs CAs/principals and defers sshd until the host certificate is present
+- `cloud-init/user-data.tftpl` – installs the CAs/principals and defers sshd until the signed host certificates are present
+- `known_hosts` – `@cert-authority` entry trusting host certificates signed by the host CA
 
 Signed artifacts are written to `.generated/<vm_name>/` (host public key, certificate, and `ssh-keygen -L` inspection output); the directory is gitignored.
 
@@ -91,10 +92,17 @@ ssh-keygen -N '' -f ./tmp_ssh_cert -C "user-tmp-cert"
 ssh-keygen -s ./ssh_user_ca -I alice -n debian -V +15m ./tmp_ssh_cert
 ```
 
-Connect to the instance, this should not prompt you for the usual accept key on first conn prompt:
+Generate the `known_hosts` file with an `@cert-authority` entry that trusts
+host certificates signed by the host CA:
+
 ```bash
 VM_IP=192.168.1.248
-ssh -o UserKnownHostsFile=<(printf '@cert-authority %s %s\n' "$VM_IP" "$(cat ssh_host_ca.pub)") \
+printf '@cert-authority %s %s\n' "$VM_IP" "$(cat ssh_host_ca.pub)" > known_hosts
+```
+
+Connect to the instance, this should not prompt you for the usual accept key on first conn prompt:
+```bash
+ssh -o UserKnownHostsFile=./known_hosts \
     -i ./tmp_ssh_cert \
     debian@$VM_IP
 ```
