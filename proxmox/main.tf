@@ -46,7 +46,7 @@ provider "terracurl" {
 
 # Debian cloud image, downloaded on the PVE node to `local` (dir storage).
 # The VM imports its boot disk from this file into the target VM datastore.
-resource "proxmox_virtual_environment_download_file" "debian" {
+resource "proxmox_download_file" "debian" {
   node_name    = var.proxmox_node
   datastore_id = var.image_datastore
   content_type = "import"
@@ -147,7 +147,7 @@ resource "proxmox_virtual_environment_vm" "vm" {
     datastore_id = var.vm_disk_datastore
     interface    = "scsi0"
     size         = var.vm_disk_size_gb
-    import_from  = proxmox_virtual_environment_download_file.debian.id
+    import_from  = proxmox_download_file.debian.id
   }
 
   network_device {
@@ -192,11 +192,12 @@ resource "proxmox_cloudinit_bootstrap" "vm" {
 # cheap safety net before the agent file operations below.
 # Uses Proxmox API: GET /nodes/{node}/qemu/{vmid}/agent/info
 resource "terracurl_request" "wait_for_guest_agent" {
-  name           = "wait-for-guest-agent-${local.vm_instance_id}"
-  url            = "${local.guest_agent_base}/info"
-  method         = "GET"
-  response_codes = [200]
-  headers        = local.proxmox_auth_headers
+  name               = "wait-for-guest-agent-${local.vm_instance_id}"
+  url                = "${local.guest_agent_base}/info"
+  method             = "GET"
+  response_codes     = [200]
+  headers_wo         = local.proxmox_auth_headers
+  headers_wo_version = 1
 
   skip_tls_verify = var.proxmox_insecure
   max_retry       = var.guest_agent_ready_max_retries
@@ -212,11 +213,12 @@ resource "terracurl_request" "wait_for_guest_agent" {
 # Proxmox REST API (qemu guest agent file-read).
 # GET /nodes/{node}/qemu/{vmid}/agent/file-read?file=...
 resource "terracurl_request" "fetch_host_public_key" {
-  name           = "fetch-host-public-key-${local.vm_instance_id}"
-  url            = "${local.guest_agent_base}/file-read"
-  method         = "GET"
-  response_codes = [200]
-  headers        = local.proxmox_auth_headers
+  name               = "fetch-host-public-key-${local.vm_instance_id}"
+  url                = "${local.guest_agent_base}/file-read"
+  method             = "GET"
+  response_codes     = [200]
+  headers_wo         = local.proxmox_auth_headers
+  headers_wo_version = 1
 
   request_parameters = {
     file = var.guest_host_key_path
