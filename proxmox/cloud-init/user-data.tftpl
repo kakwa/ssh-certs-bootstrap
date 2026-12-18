@@ -62,82 +62,22 @@ write_files:
       KbdInteractiveAuthentication no
       PubkeyAuthentication yes
 
+  # The waiter is a static POSIX script kept in scripts/; its content is
+  # injected verbatim below and it is invoked with arguments from runcmd.
   - path: /usr/local/sbin/wait-for-ssh-host-cert.sh
     owner: root:root
     permissions: "0755"
     content: |
-      #!/usr/bin/env bash
-      set -euo pipefail
-      # The script runs detached via nohup from a cloud-init runcmd; make sure
-      # the standard tool locations are on PATH regardless of the inherited env.
-      export PATH="/usr/sbin:/usr/bin:/sbin:/bin:$${PATH:-}"
-
-      CERT_PATH="${guest_host_cert_path}"
-      HOST_KEY_PUB="${guest_host_key_path}"
-      READY_FLAG="/var/lib/ssh-host-cert/ready"
-
-      echo "[ssh-host-cert] waiting for signed host certificate at $${CERT_PATH}..."
-      # Wait until OpenTofu has published the signed certificate via qemu-guest-agent.
-      while [[ ! -s "$${CERT_PATH}" ]]; do
-        sleep 2
-      done
-
-      # Basic validation: ensure the certificate is a valid SSH certificate.
-      # Retry a few times: the publisher (qemu-guest-agent file-write) may be
-      # mid-write when the file first appears, so a single read can be partial.
-      valid=0
-      for attempt in $(seq 1 15); do
-        # Do NOT redirect stderr: the script's output is captured in
-        # /var/log/ssh-host-cert-wait.log, so validation errors (and the cert
-        # details on success) stay diagnosable instead of failing silently.
-        if ssh-keygen -L -f "$${CERT_PATH}" 2>&1; then
-          valid=1
-          break
-        fi
-        echo "[ssh-host-cert] certificate not valid yet, retry $${attempt}/15..."
-        sleep 2
-      done
-      if [[ "$${valid}" -ne 1 ]]; then
-        echo "[ssh-host-cert] certificate file exists but is not a valid SSH certificate" >&2
-        exit 1
-      fi
-
-      # If the host public key is available, ensure the cert matches it.
-      if [[ -s "$${HOST_KEY_PUB}" ]]; then
-        cert_pub="$(ssh-keygen -y -f "$${CERT_PATH}" 2>/dev/null || true)"
-        host_pub="$(cut -d' ' -f1,2 "$${HOST_KEY_PUB}" 2>/dev/null || true)"
-        if [[ -n "$${cert_pub}" && -n "$${host_pub}" && "$${cert_pub}" != "$${host_pub}" ]]; then
-          echo "[ssh-host-cert] certificate does not match host public key $${HOST_KEY_PUB}" >&2
-          exit 1
-        fi
-      fi
-
-      chmod 0644 "$${CERT_PATH}"
-      chown root:root "$${CERT_PATH}"
-
-      # OpenSSH >= 9.8 `sshd -t` requires the privilege separation directory to
-      # exist, and on this image nothing creates /run/sshd before the unit
-      # starts (systemd's RuntimeDirectory=sshd only applies at unit start).
-      # Create it idempotently so the config check below can run.
-      install -d -m 0755 -o root -g root /run/sshd
-
-      # Validate sshd config before enabling the service.
-      sshd -t
-
-      # Mark readiness (useful for debugging / optional signaling).
-      mkdir -p "$(dirname "$${READY_FLAG}")"
-      echo "ready" > "$${READY_FLAG}"
-
-      echo "[ssh-host-cert] certificate installed and sshd config validated; enabling sshd"
-      systemctl enable --now ssh
-      systemctl restart ssh || systemctl restart sshd
+%{ for line in split("\n", trimsuffix(wait_script_content, "\n")) ~}
+      ${line}
+%{ endfor ~}
 
 # 2) Cloud-Init generates the host keypair (private key remains inside the VM).
 # 7) Cloud-Init completes SSH configuration only after the certificate is installed.
 runcmd:
-  - [bash, -lc, "set -euo pipefail; systemctl enable --now qemu-guest-agent || true"]
-  - [bash, -lc, "set -euo pipefail; mkdir -p /var/lib/ssh-host-cert /etc/ssh/principals; systemctl disable --now ssh || systemctl disable --now sshd || true"]
-  - [bash, -lc, "set -euo pipefail; ssh-keygen -A; test -s '${guest_host_key_path}'"]
-  - [bash, -lc, "set -euo pipefail; chmod 0644 '${guest_host_key_path}'; chmod 0600 '${guest_host_key_path_no_pub}' || true"]
+  - [sh, -c, "set -eu; systemctl enable --now qemu-guest-agent || true"]
+  - [sh, -c, "set -eu; mkdir -p /var/lib/ssh-host-cert /etc/ssh/principals; systemctl disable --now ssh || systemctl disable --now sshd || true"]
+  - [sh, -c, "set -eu; ssh-keygen -A; test -s '${guest_host_key_path}'"]
+  - [sh, -c, "set -eu; chmod 0644 '${guest_host_key_path}'; chmod 0600 '${guest_host_key_path_no_pub}' || true"]
   # Run the waiter in the background so cloud-init can finish; sshd comes up only after cert is present.
-  - [bash, -lc, "nohup /usr/local/sbin/wait-for-ssh-host-cert.sh >/var/log/ssh-host-cert-wait.log 2>&1 &"]
+  - [sh, -c, "nohup /usr/local/sbin/wait-for-ssh-host-cert.sh '${guest_host_cert_path}' '${guest_host_key_path}' /var/lib/ssh-host-cert/ready >/var/log/ssh-host-cert-wait.log 2>&1 &"]

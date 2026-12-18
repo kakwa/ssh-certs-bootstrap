@@ -46,9 +46,16 @@ sequenceDiagram
 - `versions.tf` – provider requirements
 - `terraform.tfvars.example` – example variable values
 - `cloud-init/user-data.tftpl` – installs the CAs/principals and defers sshd until the signed host certificates are present
+- `scripts/` – POSIX shell scripts invoked by the config, with arguments:
+  - `sign_host_key.sh` – signs the guest host public key with the host CA (runs on the workstation)
+  - `publish_host_certificate.sh` – uploads the signed certificate via the guest-agent API
+  - `signal_cert_installed.sh` – writes a readiness flag via the guest-agent API
+  - `wait_for_ssh_host_cert.sh` – embedded into cloud-init user-data; waits for the certificate in the guest, validates it, and enables sshd
 - `known_hosts` – `@cert-authority` entry trusting host certificates signed by the host CA
 
 Signed artifacts are written to `.generated/<vm_name>/` (host public key, certificate, and `ssh-keygen -L` inspection output); the directory is gitignored.
+
+The `scripts/` are plain POSIX `/bin/sh` scripts called with explicit arguments; the API token is never passed as an argument — the scripts read it from the inherited `TF_VAR_proxmox_api_token` environment variable (exported by `env.sh`).
 
 ## Usage
 

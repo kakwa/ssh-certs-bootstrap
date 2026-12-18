@@ -69,6 +69,8 @@ locals {
     user_ca_public_key          = trimspace(var.ssh_user_ca_public_key)
     guest_user_ca_path          = var.guest_user_ca_path
     user_certificate_principals = local.user_principals
+    # Static POSIX script, installed verbatim and invoked with arguments.
+    wait_script_content = file("${path.module}/scripts/wait_for_ssh_host_cert.sh")
   })
 
   # NoCloud network-config for the seed ISO: match the single NIC by MAC so the
@@ -257,25 +259,16 @@ resource "null_resource" "sign_host_key" {
   depends_on = [local_sensitive_file.host_public_key]
 
   provisioner "local-exec" {
-    command     = <<-EOT
-      set -euo pipefail
-      umask 077
-      mkdir -p "${path.module}/.generated/${var.vm_name}"
-      test -s "${local.host_public_key_local_path}"
-      ssh-keygen \
-        -s "${var.ssh_host_ca_private_key_path}" \
-        -h \
-        -I "${var.vm_name}" \
-        -n "${local.host_principals_csv}" \
-        -V "${var.host_certificate_validity}" \
-        "${local.host_public_key_local_path}"
-      # ssh-keygen writes <pubkey>-cert.pub; normalize to a stable name.
-      mv -f "${path.module}/.generated/${var.vm_name}/ssh_host_ed25519_key-cert.pub" \
-            "${local.host_cert_local_path}"
-      ssh-keygen -L -f "${local.host_cert_local_path}" > \
+    command = <<-EOT
+      "${path.module}/scripts/sign_host_key.sh" \
+        "${var.ssh_host_ca_private_key_path}" \
+        "${var.vm_name}" \
+        "${local.host_principals_csv}" \
+        "${var.host_certificate_validity}" \
+        "${local.host_public_key_local_path}" \
+        "${local.host_cert_local_path}" \
         "${local.host_cert_meta_local_path}"
     EOT
-    interpreter = ["/bin/bash", "-c"]
   }
 }
 
@@ -304,41 +297,14 @@ resource "null_resource" "publish_host_certificate" {
   depends_on = [null_resource.sign_host_key]
 
   provisioner "local-exec" {
-    command     = <<-EOT
-      set -euo pipefail
-      : "$${TF_VAR_proxmox_api_token:?"TF_VAR_proxmox_api_token is not set (source env.sh first)"}"
-      cert="${local.host_cert_local_path}"
-      test -s "$${cert}"
-      expected="$(sha256sum "$${cert}" | cut -d' ' -f1)"
-      for attempt in $(seq 1 ${var.guest_agent_file_write_max_retries}); do
-        written=0
-        if curl -sfk -X POST \
-            -H "Authorization: PVEAPIToken=$${TF_VAR_proxmox_api_token}" \
-            --data-urlencode "file=${var.guest_host_cert_path}" \
-            --data-urlencode "content@$${cert}" \
-            "${local.guest_agent_base}/file-write"; then
-          written=1
-        fi
-        if [[ "$${written}" -eq 1 ]]; then
-          # Read the file back through the same API channel and verify it
-          # byte-for-byte before declaring success.
-          actual="$(curl -sfk -H "Authorization: PVEAPIToken=$${TF_VAR_proxmox_api_token}" \
-            "${local.guest_agent_base}/file-read?file=${var.guest_host_cert_path}" | \
-            python3 -c 'import json,sys,hashlib; print(hashlib.sha256(json.load(sys.stdin)["data"]["content"].encode()).hexdigest())' 2>/dev/null || true)"
-          if [[ "$${actual}" == "$${expected}" ]]; then
-            echo "[publish-host-cert] certificate published and verified (sha256 $${expected})"
-            exit 0
-          fi
-          echo "[publish-host-cert] attempt $${attempt}/${var.guest_agent_file_write_max_retries}: guest file sha256 '$${actual}' != expected '$${expected}'; retrying..." >&2
-        else
-          echo "[publish-host-cert] attempt $${attempt}/${var.guest_agent_file_write_max_retries} failed; retrying in ${var.guest_agent_file_write_retry_interval_seconds}s..." >&2
-        fi
-        sleep ${var.guest_agent_file_write_retry_interval_seconds}
-      done
-      echo "[publish-host-cert] giving up after ${var.guest_agent_file_write_max_retries} attempts" >&2
-      exit 1
+    command = <<-EOT
+      "${path.module}/scripts/publish_host_certificate.sh" \
+        "${var.guest_host_cert_path}" \
+        "${local.host_cert_local_path}" \
+        "${local.guest_agent_base}" \
+        "${var.guest_agent_file_write_max_retries}" \
+        "${var.guest_agent_file_write_retry_interval_seconds}"
     EOT
-    interpreter = ["/bin/bash", "-c"]
   }
 }
 
@@ -355,23 +321,13 @@ resource "null_resource" "signal_cert_installed" {
   depends_on = [null_resource.publish_host_certificate]
 
   provisioner "local-exec" {
-    command     = <<-EOT
-      set -euo pipefail
-      : "$${TF_VAR_proxmox_api_token:?"TF_VAR_proxmox_api_token is not set (source env.sh first)"}"
-      for attempt in $(seq 1 ${var.guest_agent_file_write_max_retries}); do
-        if curl -sfk -X POST \
-            -H "Authorization: PVEAPIToken=$${TF_VAR_proxmox_api_token}" \
-            --data-urlencode "file=/var/lib/ssh-host-cert/ready" \
-            --data-urlencode "content=${local.cert_ready_flag}" \
-            "${local.guest_agent_base}/file-write"; then
-          exit 0
-        fi
-        echo "[signal-cert] attempt $${attempt}/${var.guest_agent_file_write_max_retries} failed; retrying in ${var.guest_agent_file_write_retry_interval_seconds}s..." >&2
-        sleep ${var.guest_agent_file_write_retry_interval_seconds}
-      done
-      echo "[signal-cert] giving up after ${var.guest_agent_file_write_max_retries} attempts" >&2
-      exit 1
+    command = <<-EOT
+      "${path.module}/scripts/signal_cert_installed.sh" \
+        "${local.guest_agent_base}" \
+        "/var/lib/ssh-host-cert/ready" \
+        "${local.cert_ready_flag}" \
+        "${var.guest_agent_file_write_max_retries}" \
+        "${var.guest_agent_file_write_retry_interval_seconds}"
     EOT
-    interpreter = ["/bin/bash", "-c"]
   }
 }
