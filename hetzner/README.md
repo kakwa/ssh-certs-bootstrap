@@ -16,7 +16,8 @@ export TF_VAR_hcloud_token="your-hcloud-api-token"
 export TF_VAR_ssh_host_ca_private_key_path="$PWD/ssh_host_ca"
 export TF_VAR_ssh_host_ca_public_key="$(cat ./ssh_host_ca.pub)"
 export TF_VAR_ssh_user_ca_public_key="$(cat ./ssh_user_ca.pub)"
-# optional: export TF_VAR_ssh_ingress_cidr_blocks='["203.0.113.10/32"]'
+# Whitelist your own IPv4 and IPv6 for SSH
+export TF_VAR_ssh_ingress_cidr_blocks="[$(curl -4 -fsS ifconfig.io)/32,$(curl -6 -fsS ifconfig.io)/128]"
 
 tofu init && tofu apply
 ```

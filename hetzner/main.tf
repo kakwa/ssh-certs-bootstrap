@@ -1,7 +1,7 @@
 locals {
   # Fixed demo settings (kept out of variables to minimize inputs).
-  hcloud_location                       = "fsn1"
-  hcloud_server_type                    = "cx23" # smallest/cheapest shared x86 type in fsn1
+  hcloud_location                       = "hel1"
+  hcloud_server_type                    = "cpx12"
   debian_image_name                     = "debian-13"
   instance_name                         = "ssh-cert-demo"
   ci_user                               = "debian"
@@ -25,7 +25,7 @@ locals {
   # External exchange broker (see ../broker): the guest publishes its host
   # public key and polls for the signed certificate there; OpenTofu reads the
   # key and uploads the certificate.
-  broker_url = "https://ssh-cert-broker.kakawalab.ovh"
+  broker_url = "https://ssh-cert-broker.kakwalab.ovh"
 
   # Local artifacts directories/files.
   generated_dir              = "${path.module}/.generated/${local.instance_name}/${hcloud_server.vm.id}"
@@ -167,7 +167,9 @@ resource "null_resource" "sign_host_key" {
     validity   = local.host_certificate_validity
     cert_path  = local.guest_host_cert_path
     ca_pub     = sha256(trimspace(var.ssh_host_ca_public_key))
-    host_pub   = sha256(file(local.host_public_key_local_path))
+    # try(): the key file may not exist yet at plan time (first apply) or may
+    # have been removed (e.g. before a destroy); the provisioner re-creates it.
+    host_pub   = try(sha256(file(local.host_public_key_local_path)), "")
   }
 
   depends_on = [null_resource.fetch_host_public_key]
@@ -185,9 +187,8 @@ resource "null_resource" "sign_host_key" {
         -n "${local.host_principals_csv}" \
         -V "${local.host_certificate_validity}" \
         "${local.host_public_key_local_path}"
-      # ssh-keygen writes <pubkey>-cert.pub; normalize to a stable name.
-      mv -f "${local.generated_dir}/ssh_host_ed25519_key-cert.pub" \
-            "${local.host_cert_local_path}"
+      # ssh-keygen writes <pubkey>-cert.pub, which already matches the stable
+      # host_cert_local_path; no rename needed.
       ssh-keygen -L -f "${local.host_cert_local_path}" > \
         "${local.host_cert_meta_local_path}"
     EOT
@@ -205,7 +206,9 @@ resource "null_resource" "publish_host_certificate" {
     broker_url    = local.broker_url
     exchange_uuid = random_uuid.exchange.id
     hmac_key_sha  = sha256(random_bytes.exchange_hmac.base64)
-    cert_sha      = sha256(file(local.host_cert_local_path))
+    # try(): see note in null_resource.sign_host_key; the cert may not exist
+    # at plan time (first apply) or may have been removed (e.g. before destroy).
+    cert_sha      = try(sha256(file(local.host_cert_local_path)), "")
   }
 
   depends_on = [null_resource.sign_host_key]
