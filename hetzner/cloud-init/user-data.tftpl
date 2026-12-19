@@ -1,0 +1,202 @@
+#cloud-config
+hostname: ${instance_name}
+fqdn: ${fqdn}
+manage_etc_hosts: true
+
+users:
+  - default
+  - name: ${ci_user}
+    groups: [sudo]
+    shell: /bin/bash
+    sudo: ["ALL=(ALL) NOPASSWD:ALL"]
+%{ if length(ssh_authorized_keys) > 0 }
+    ssh_authorized_keys:
+%{ for key in ssh_authorized_keys ~}
+      - ${key}
+%{ endfor }
+%{ endif }
+
+package_update: true
+packages:
+  - openssh-server
+  # curl is used as the HTTP client against the external exchange broker;
+  # openssl computes/verifies the HMAC of the exchanged blobs.
+  - curl
+  - openssl
+
+# Let sshd/cloud-init generate the default host key(s); do not force a key type.
+ssh_deletekeys: false
+
+write_files:
+  - path: /etc/ssh/ssh_host_ca.pub
+    owner: root:root
+    permissions: "0644"
+    content: |
+      ${ca_public_key}
+
+  - path: ${guest_user_ca_path}
+    owner: root:root
+    permissions: "0644"
+    content: |
+      ${user_ca_public_key}
+
+  # Symmetric key shared only with OpenTofu (trusted cloud-init channel).
+  # The broker never receives it; it only sees HMAC-signed envelopes.
+  - path: /etc/ssh/exchange-hmac.key
+    owner: root:root
+    permissions: "0600"
+    content: |
+      ${exchange_hmac_key}
+
+  # Same envelope helper OpenTofu uses, injected verbatim (base64 avoids
+  # escaping the shell's $${...} through the Terraform template).
+  - path: /usr/local/sbin/hmac-envelope.sh
+    owner: root:root
+    permissions: "0755"
+    encoding: b64
+    content: ${hmac_envelope_script_b64}
+
+  - path: /etc/ssh/principals/${ci_user}
+    owner: root:root
+    permissions: "0644"
+    content: |
+%{ for principal in user_certificate_principals ~}
+      ${principal}
+%{ endfor ~}
+
+  - path: /etc/ssh/sshd_config.d/99-host-certificate.conf
+    owner: root:root
+    permissions: "0644"
+    content: |
+      # Host key + certificate installed by the provisioning workflow.
+      HostKey ${guest_host_key_path_no_pub}
+      HostCertificate ${guest_host_cert_path}
+
+      # Trust user certificates signed by the SSH user CA.
+      TrustedUserCAKeys ${guest_user_ca_path}
+      AuthorizedPrincipalsFile /etc/ssh/principals/%u
+
+      # Harden a bit (adjust to your baseline).
+      PasswordAuthentication no
+      KbdInteractiveAuthentication no
+      PubkeyAuthentication yes
+
+  # Publishes the host public key to the exchange broker and waits for the
+  # signed certificate (scripts installed below).
+  - path: /usr/local/sbin/publish-host-public-key.sh
+    owner: root:root
+    permissions: "0755"
+    content: |
+      #!/usr/bin/env bash
+      set -euo pipefail
+      # Runs from a cloud-init runcmd; make sure standard tool locations are on
+      # PATH regardless of the inherited env.
+      export PATH="/usr/sbin:/usr/bin:/sbin:/bin:$${PATH:-}"
+
+      HOST_KEY_PUB="${guest_host_key_path}"
+      BROKER_URL="${broker_url}"
+      EXCHANGE_UUID="${exchange_uuid}"
+      export HMAC_KEY="$(cat /etc/ssh/exchange-hmac.key)"
+
+      envelope="$(mktemp)"
+      trap 'rm -f "$${envelope}"' EXIT
+      /usr/local/sbin/hmac-envelope.sh sign "$${HOST_KEY_PUB}" > "$${envelope}"
+
+      echo "[ssh-host-cert] publishing HMAC-signed host public key to $${BROKER_URL}/$${EXCHANGE_UUID}/unsigned..."
+      for attempt in 1 2 3 4 5; do
+        if curl -fsS --max-time 15 -X PUT --data-binary @"$${envelope}" \
+            "$${BROKER_URL}/$${EXCHANGE_UUID}/unsigned"; then
+          echo "[ssh-host-cert] host public key published"
+          exit 0
+        fi
+        echo "[ssh-host-cert] publish attempt $${attempt}/5 failed; retrying in 5s..." >&2
+        sleep 5
+      done
+      echo "[ssh-host-cert] giving up publishing the host public key" >&2
+      exit 1
+
+  - path: /usr/local/sbin/wait-for-ssh-host-cert.sh
+    owner: root:root
+    permissions: "0755"
+    content: |
+      #!/usr/bin/env bash
+      set -euo pipefail
+      # The script runs detached via nohup from a cloud-init runcmd; make sure
+      # the standard tool locations are on PATH regardless of the inherited env.
+      export PATH="/usr/sbin:/usr/bin:/sbin:/bin:$${PATH:-}"
+
+      CERT_PATH="${guest_host_cert_path}"
+      HOST_CA_PUB="/etc/ssh/ssh_host_ca.pub"
+      BROKER_URL="${broker_url}"
+      EXCHANGE_UUID="${exchange_uuid}"
+      READY_FLAG="/var/lib/ssh-host-cert/ready"
+      export HMAC_KEY="$(cat /etc/ssh/exchange-hmac.key)"
+
+      URL="$${BROKER_URL}/$${EXCHANGE_UUID}/signed"
+
+      echo "[ssh-host-cert] waiting for signed host certificate ($${URL})..."
+      # Poll the broker until OpenTofu has published the signed certificate,
+      # then verify its HMAC before trusting/parsing the payload.
+      envelope="$(mktemp)"
+      tmp_cert="$(mktemp)"
+      trap 'rm -f "$${envelope}" "$${tmp_cert}"' EXIT
+      valid=0
+      for attempt in $(seq 1 120); do
+        # -f makes curl fail on 404/429/5xx (not published yet / rate limited).
+        if curl -fsS --max-time 15 -o "$${envelope}" "$${URL}" 2>/dev/null \
+            && [[ -s "$${envelope}" ]] \
+            && /usr/local/sbin/hmac-envelope.sh verify "$${envelope}" "$${tmp_cert}"; then
+          # Payload is authentic: it must also parse as an SSH certificate.
+          if ssh-keygen -L -f "$${tmp_cert}" >/dev/null 2>&1; then
+            valid=1
+            break
+          fi
+        fi
+        echo "[ssh-host-cert] certificate not available/valid yet, retry $${attempt}/120..."
+        sleep 5
+      done
+      if [[ "$${valid}" -ne 1 ]]; then
+        echo "[ssh-host-cert] timed out waiting for a valid signed certificate" >&2
+        exit 1
+      fi
+
+      # Ensure the certificate was signed by the expected host CA: compare the
+      # "Signing CA" fingerprint reported by `ssh-keygen -L` with the fingerprint
+      # of the installed host CA public key.
+      ca_fpr="$(ssh-keygen -lf "$${HOST_CA_PUB}" | awk '{print $2}')"
+      cert_ca_fpr="$(ssh-keygen -L -f "$${tmp_cert}" | awk '/Signing CA:/ {print $4}')"
+      if [[ -z "$${ca_fpr}" || "$${ca_fpr}" != "$${cert_ca_fpr}" ]]; then
+        echo "[ssh-host-cert] certificate was not signed by the expected host CA ($${cert_ca_fpr} != $${ca_fpr})" >&2
+        exit 1
+      fi
+
+      install -m 0644 -o root -g root "$${tmp_cert}" "$${CERT_PATH}"
+      rm -f "$${tmp_cert}"
+
+      # OpenSSH >= 9.8 `sshd -t` requires the privilege separation directory to
+      # exist, and nothing creates /run/sshd before the unit starts (systemd's
+      # RuntimeDirectory=sshd only applies at unit start). Create it idempotently
+      # so the config check below can run.
+      install -d -m 0755 -o root -g root /run/sshd
+
+      # Validate sshd config before enabling the service.
+      sshd -t
+
+      # Mark readiness (useful for debugging / optional signaling).
+      mkdir -p "$(dirname "$${READY_FLAG}")"
+      echo "ready" > "$${READY_FLAG}"
+
+      echo "[ssh-host-cert] certificate installed and sshd config validated; enabling sshd"
+      systemctl enable --now ssh
+      systemctl restart ssh || systemctl restart sshd
+
+# 2) Cloud-Init generates the host keypair (private key remains inside the instance)
+#    and publishes the public key to the external exchange broker.
+# 7) Cloud-Init completes SSH configuration only after the certificate is installed.
+runcmd:
+  - [bash, -lc, "set -euo pipefail; mkdir -p /var/lib/ssh-host-cert /etc/ssh/principals; systemctl disable --now ssh || systemctl disable --now sshd || true"]
+  - [bash, -lc, "set -euo pipefail; ssh-keygen -A; test -s '${guest_host_key_path}'"]
+  - [bash, -lc, "set -euo pipefail; chmod 0644 '${guest_host_key_path}'; chmod 0600 '${guest_host_key_path_no_pub}' || true"]
+  - [bash, -lc, "set -euo pipefail; /usr/local/sbin/publish-host-public-key.sh"]
+  # Run the waiter in the background so cloud-init can finish; sshd comes up only after cert is present.
+  - [bash, -lc, "nohup /usr/local/sbin/wait-for-ssh-host-cert.sh >/var/log/ssh-host-cert-wait.log 2>&1 &"]

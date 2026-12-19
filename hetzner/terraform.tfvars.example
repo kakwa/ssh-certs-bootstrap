@@ -1,0 +1,14 @@
+# Hetzner Cloud API token (Cloud Console → Security → API tokens)
+hcloud_token = "your-hcloud-api-token"
+
+# Minimal demo networking: default-deny firewall, SSH closed unless your
+# workstation CIDR is listed.
+ssh_ingress_cidr_blocks = []
+# ssh_ingress_cidr_blocks = ["203.0.113.10/32"]
+
+# SSH host CA (private key stays local; do NOT commit it)
+ssh_host_ca_private_key_path = "./ssh_host_ca"
+ssh_host_ca_public_key       = "ssh-ed25519 AAAA... hetzner-vm-host-ca"
+
+# SSH user CA for authenticating users with SSH certificates.
+ssh_user_ca_public_key = "ssh-ed25519 AAAA... hetzner-vm-user-ca"
