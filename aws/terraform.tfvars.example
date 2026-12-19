@@ -1,0 +1,8 @@
+# Path to the host CA private key (keep it local; do NOT commit it).
+ssh_host_ca_private_key_path = "./ssh_host_ca"
+
+# Host CA public key contents.
+ssh_host_ca_public_key = "ssh-ed25519 AAAA... aws-vm-host-ca"
+
+# User CA public key contents (trusted for user certificate login).
+ssh_user_ca_public_key = "ssh-ed25519 AAAA... aws-user-ca"

@@ -5,7 +5,7 @@ SSH certificates - replacing `known_hosts` pinning and `authorized_keys`
 management.
 
 - [`proxmox/`](proxmox/) — Proxmox VE (exchange via qemu-guest-agent API)
-- [`aws/`](aws/) — AWS EC2 (exchange via S3)
+- [`aws/`](aws/) — AWS EC2 (exchange via SSM Parameter Store, **untested**)
 - [`hetzner/`](hetzner/) — Hetzner Cloud (exchange via external [`broker/`](broker/), with end-to-end HMAC)
 
 ## Setup principles
