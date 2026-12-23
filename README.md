@@ -5,21 +5,20 @@ SSH certificates - replacing `known_hosts` pinning and `authorized_keys`
 management.
 
 - [`proxmox/`](proxmox/) — Proxmox VE (exchange via qemu-guest-agent API)
-- [`aws/`](aws/) — AWS EC2 (exchange via SSM Parameter Store, **untested**)
-- [`hetzner/`](hetzner/) — Hetzner Cloud (exchange via external [`broker/`](broker/), with end-to-end HMAC)
+- [`hetzner/`](hetzner/) — Hetzner Cloud
+
+Some providers (hetzner) don't have way to exchange the pub key, so an external [`broker/`](broker/) is required.
 
 ## Setup principles
 
 - **Infra provider = root of trust for provisioning**: cloud-init user-data
-  injection is a trusted channel for CA keys, sshd config, and bootstrap
-  scripts.
+  injection is a trusted channel for pushing CA keys, sshd config, and bootstrap
+  scripts. However, it should not contain long lived secrets.
 - **Host CA = root of trust for host authenticity**: the guest generates its
   host keypair; OpenTofu signs it with the host CA. Clients trust any
   certificate signed by that CA via a single `@cert-authority` entry.
 - **Private keys never leave their machine**: host private key stays in the
   guest, CA private keys stay on the workstation.
-- **No unauthenticated window**: `sshd` stays disabled until a valid signed
-  host certificate is installed.
 
 ## Flow
 
